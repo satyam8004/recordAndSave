@@ -1,0 +1,1570 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>StudioCam — Multi-Resolution Video Recorder</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        studio: {
+                            950: '#0B0F17',
+                            900: '#131A26',
+                            850: '#182130',
+                            800: '#222D3F',
+                            700: '#334155',
+                        },
+                        accent: {
+                            rec: '#FF3B5C',
+                            ready: '#00E5A8',
+                        }
+                    },
+                    animation: {
+                        'pulse-fast': 'pulse 1.2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* Custom utilities for mirror transform & smooth transitions */
+        .mirror-x {
+            transform: scaleX(-1);
+        }
+        /* Hide scrollbars cleanly */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #0B0F17;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #222D3F;
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #334155;
+        }
+        /* Prevent pull-to-refresh on mobile while using controls & respect dynamic viewport height */
+        body {
+            min-height: 100dvh;
+            overscroll-behavior-y: contain;
+            -webkit-tap-highlight-color: transparent;
+        }
+        /* Offscreen transcode source video must stay attached & rendered on iOS Safari */
+        #transcode-source-video {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 1px;
+            height: 1px;
+            opacity: 0.001;
+            pointer-events: none;
+            z-index: -1;
+        }
+    </style>
+</head>
+<body class="bg-studio-950 text-zinc-100 font-sans min-h-[100dvh] flex flex-col selection:bg-[#FF3B5C] selection:text-white">
+
+    <!-- In-App Browser Warning Banner (e.g., Instagram/WhatsApp WebView on iOS) -->
+    <div id="inapp-browser-banner" class="hidden w-full bg-amber-500/15 border-b border-amber-500/40 px-4 py-2.5 text-amber-200 text-xs flex items-center justify-center gap-2 text-center z-40">
+        <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-400 shrink-0"></i>
+        <span>
+            In-app browser detected. Apple blocks camera access inside social apps — tap <strong>•••</strong> or <strong>Share</strong> and choose <strong>Open in Safari</strong>.
+        </span>
+    </div>
+
+    <!-- Top Navigation / Status Header -->
+    <header class="w-full border-b border-studio-800/80 bg-studio-900/90 backdrop-blur-md sticky top-0 z-30">
+        <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FF3B5C] to-rose-600 flex items-center justify-center shadow-lg shadow-[#FF3B5C]/25">
+                    <i data-lucide="video" class="w-5 h-5 text-white"></i>
+                </div>
+                <div>
+                    <h1 class="font-bold text-base sm:text-lg tracking-tight leading-none">StudioCam</h1>
+                    <p class="text-[11px] text-zinc-400 mt-0.5 hidden sm:block">iOS • Android • Desktop Multi-Resolution Recorder</p>
+                </div>
+            </div>
+
+            <!-- Live Status Badges & Codec Info -->
+            <div class="flex items-center gap-2">
+                <span id="camera-res-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-studio-850 border border-studio-700/60 text-xs font-mono text-zinc-300">
+                    <span class="w-1.5 h-1.5 rounded-full bg-[#00E5A8]"></span>
+                    <span id="camera-res-text">Initializing...</span>
+                </span>
+                <button id="btn-codec-info" type="button" title="Format & Codec Info" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-studio-850 hover:bg-studio-800 border border-studio-700/60 text-xs font-mono text-zinc-200 transition cursor-pointer">
+                    <i data-lucide="film" class="w-3.5 h-3.5 text-[#00E5A8]"></i>
+                    <span id="supported-ext-text">MP4 / WEBM</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 w-full max-w-6xl mx-auto p-3 sm:p-6 flex flex-col lg:flex-row gap-5 sm:gap-6 items-start justify-center">
+
+        <!-- Left / Top Section: Camera Viewfinder & Recording Controls -->
+        <section class="w-full lg:flex-1 flex flex-col gap-3.5 sm:gap-4">
+            
+            <!-- Viewfinder Container (Adapts cleanly to portrait 9:16 on phones and 16:9 on desktop) -->
+            <div id="viewfinder-frame" class="relative w-full aspect-[3/4] sm:aspect-video max-h-[65dvh] bg-studio-900 rounded-2xl sm:rounded-3xl overflow-hidden border border-studio-800 shadow-2xl flex items-center justify-center group">
+                
+                <!-- Live Camera Feed (playsinline + webkit-playsinline + muted required for iOS Safari) -->
+                <video id="live-preview" autoplay playsinline webkit-playsinline muted class="w-full h-full object-cover mirror-x transition-transform duration-300"></video>
+
+                <!-- Permission / Error Overlay -->
+                <div id="permission-overlay" class="absolute inset-0 bg-studio-950/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center z-20">
+                    <div id="perm-icon-wrap" class="w-16 h-16 rounded-2xl bg-studio-850 border border-studio-700 flex items-center justify-center mb-4 text-[#FF3B5C]">
+                        <i data-lucide="camera" class="w-8 h-8"></i>
+                    </div>
+                    <h2 id="perm-title" class="text-lg sm:text-xl font-bold text-white mb-2">Enable Camera & Microphone</h2>
+                    <p id="perm-desc" class="text-sm text-zinc-400 max-w-md mb-6 leading-relaxed">
+                        Tap below to unlock your camera and microphone on iPhone, Android, or Desktop. All recording and resolution conversion happens 100% locally on your device.
+                    </p>
+                    <button id="btn-request-access" type="button" class="px-6 py-3.5 rounded-xl bg-[#FF3B5C] hover:bg-rose-500 active:scale-95 text-white font-semibold text-sm shadow-lg shadow-[#FF3B5C]/30 transition flex items-center gap-2 cursor-pointer">
+                        <i data-lucide="shield-check" class="w-4 h-4"></i>
+                        <span>Enable Camera & Mic</span>
+                    </button>
+                </div>
+
+                <!-- Top HUD Overlay (Recording Timer & Facing Mode) -->
+                <div id="hud-top" class="absolute top-3 sm:top-4 inset-x-3 sm:inset-x-4 flex items-center justify-between pointer-events-none z-10 opacity-0 transition-opacity duration-300">
+                    <!-- Recording Timer Pill -->
+                    <div id="rec-timer-pill" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/10">
+                        <span id="rec-dot" class="w-2.5 h-2.5 rounded-full bg-zinc-400"></span>
+                        <span id="rec-status-label" class="text-[11px] font-bold uppercase tracking-wider text-zinc-300">STANDBY</span>
+                        <span class="text-zinc-600">|</span>
+                        <span id="rec-timer" class="font-mono text-sm font-semibold text-white">00:00</span>
+                    </div>
+
+                    <!-- Camera Facing Mode Indicator -->
+                    <div class="flex items-center gap-2">
+                        <span id="facing-badge" class="px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/10 text-xs font-medium text-zinc-200">
+                            Front Camera
+                        </span>
+                    </div>
+                </div>
+
+                <!-- Bottom Floating Quick Hardware Controls (Switch Camera & Mute Mic) -->
+                <div id="hud-bottom" class="absolute bottom-3 sm:bottom-4 inset-x-3 sm:inset-x-4 flex items-center justify-between z-10 opacity-0 transition-opacity duration-300">
+                    <!-- Mic Mute Toggle -->
+                    <button id="btn-toggle-mic" type="button" title="Toggle Microphone" class="p-3 rounded-xl bg-black/65 hover:bg-black/80 active:scale-95 backdrop-blur-md border border-white/15 text-white transition flex items-center gap-2 cursor-pointer">
+                        <i id="icon-mic" data-lucide="mic" class="w-5 h-5 text-[#00E5A8]"></i>
+                        <span id="label-mic" class="text-xs font-medium hidden sm:inline">Mic On</span>
+                    </button>
+
+                    <!-- Switch Front/Rear Camera -->
+                    <button id="btn-switch-cam" type="button" title="Switch Front/Rear Camera" class="p-3 rounded-xl bg-black/65 hover:bg-black/80 active:scale-95 backdrop-blur-md border border-white/15 text-white transition flex items-center gap-2 cursor-pointer">
+                        <i data-lucide="refresh-cw" class="w-5 h-5 text-sky-400"></i>
+                        <span class="text-xs font-medium hidden sm:inline">Flip Camera</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Primary Recording Control Deck -->
+            <div class="bg-studio-900 border border-studio-800 rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-3 sm:gap-4 shadow-xl">
+                <!-- Left Info / Audio Level Bar -->
+                <div class="flex flex-col gap-1.5 min-w-[84px] sm:min-w-[130px]">
+                    <span class="text-[11px] uppercase tracking-wider font-semibold text-zinc-400">Audio Level</span>
+                    <div class="w-full h-2.5 bg-studio-800 rounded-full overflow-hidden p-0.5">
+                        <div id="audio-level-bar" class="h-full w-0 bg-gradient-to-r from-[#00E5A8] via-amber-400 to-[#FF3B5C] rounded-full transition-all duration-75"></div>
+                    </div>
+                    <span id="capture-quality-note" class="text-[11px] text-zinc-400 truncate">Codec: Detecting...</span>
+                </div>
+
+                <!-- Center Tactile Record / Stop & Pause Controls -->
+                <div class="flex items-center gap-2.5 sm:gap-4">
+                    <!-- Pause / Resume Button (Visible only while recording) -->
+                    <button id="btn-pause-resume" type="button" disabled class="hidden w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-studio-800 hover:bg-studio-700 disabled:opacity-40 active:scale-95 border border-studio-700 text-white flex items-center justify-center transition cursor-pointer" title="Pause / Resume Recording">
+                        <i id="icon-pause-resume" data-lucide="pause" class="w-5 h-5"></i>
+                    </button>
+
+                    <!-- Dedicated Record / Stop Button -->
+                    <button id="btn-record-toggle" type="button" disabled class="group relative flex items-center gap-2.5 sm:gap-3 px-5 sm:px-8 py-3.5 sm:py-4 rounded-full bg-[#FF3B5C] hover:bg-rose-500 disabled:bg-studio-800 disabled:text-zinc-500 disabled:cursor-not-allowed active:scale-95 text-white font-bold text-sm sm:text-base shadow-lg shadow-[#FF3B5C]/30 transition-all cursor-pointer">
+                        <span id="record-btn-shape" class="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-white transition-all duration-200"></span>
+                        <span id="record-btn-text">Start Recording</span>
+                    </button>
+                </div>
+
+                <!-- Right Shortcut: Scroll to Export (Mobile Helper) -->
+                <div class="min-w-[84px] sm:min-w-[130px] flex justify-end">
+                    <button id="btn-jump-export" type="button" class="hidden px-3 py-2 rounded-xl bg-studio-800 hover:bg-studio-700 text-xs font-medium text-zinc-200 border border-studio-700 items-center gap-1.5 transition cursor-pointer">
+                        <span>Exports</span>
+                        <i data-lucide="arrow-down" class="w-3.5 h-3.5 text-[#00E5A8]"></i>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Right / Bottom Section: Multi-Resolution Export & Playback Studio -->
+        <aside id="export-panel" class="w-full lg:w-[430px] bg-studio-900 border border-studio-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xl flex flex-col gap-5">
+            
+            <div class="flex items-center justify-between border-b border-studio-800 pb-3.5">
+                <div class="flex items-center gap-2">
+                    <i data-lucide="sliders" class="w-5 h-5 text-[#00E5A8]"></i>
+                    <h2 class="font-bold text-base text-white">Review & Export Formats</h2>
+                </div>
+                <div class="flex items-center gap-2">
+                    <span id="recorded-duration-badge" class="px-2.5 py-0.5 rounded-md bg-studio-850 text-zinc-400 font-mono text-xs">
+                        No Clip Yet
+                    </span>
+                    <button id="btn-record-new" type="button" class="hidden px-2.5 py-1 rounded-lg bg-studio-800 hover:bg-studio-700 text-[11px] font-semibold text-zinc-200 border border-studio-700 items-center gap-1 transition cursor-pointer" title="Clear clip & record a new video">
+                        <i data-lucide="rotate-ccw" class="w-3 h-3"></i>
+                        <span>Record New</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Empty State before first recording -->
+            <div id="export-empty-state" class="py-10 px-4 text-center flex flex-col items-center justify-center border border-dashed border-studio-800 rounded-2xl bg-studio-950/60">
+                <div class="w-12 h-12 rounded-2xl bg-studio-850 flex items-center justify-center text-zinc-400 mb-3">
+                    <i data-lucide="clapperboard" class="w-6 h-6"></i>
+                </div>
+                <h3 class="text-sm font-semibold text-zinc-200 mb-1">Ready to Capture</h3>
+                <p class="text-xs text-zinc-400 max-w-xs leading-relaxed">
+                    Record a video using the camera deck. Once stopped, you can review it inline and export or share in <strong>144p, 240p, 360p, 480p</strong>, or <strong>Original</strong>.
+                </p>
+            </div>
+
+            <!-- Recorded Clip Preview & Multi-Resolution Exporter (Hidden until recorded) -->
+            <div id="export-active-state" class="hidden flex flex-col gap-4 sm:gap-5">
+                
+                <!-- Recorded Video Player (playsinline + webkit-playsinline keeps playback inline on iPhone) -->
+                <div class="relative rounded-2xl overflow-hidden bg-black border border-studio-800 aspect-video shadow-inner">
+                    <video id="recorded-playback" controls playsinline webkit-playsinline class="w-full h-full object-contain"></video>
+                </div>
+
+                <!-- Clip Metadata Summary -->
+                <div class="grid grid-cols-3 gap-2 text-center">
+                    <div class="bg-studio-950 border border-studio-800 rounded-xl p-2.5">
+                        <div class="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">Duration</div>
+                        <div id="meta-duration" class="font-mono text-xs sm:text-sm font-semibold text-zinc-200 mt-0.5">00:00</div>
+                    </div>
+                    <div class="bg-studio-950 border border-studio-800 rounded-xl p-2.5">
+                        <div class="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">Master Size</div>
+                        <div id="meta-size" class="font-mono text-xs sm:text-sm font-semibold text-zinc-200 mt-0.5">0 MB</div>
+                    </div>
+                    <div class="bg-studio-950 border border-studio-800 rounded-xl p-2.5">
+                        <div class="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">Resolution</div>
+                        <div id="meta-res" class="font-mono text-xs sm:text-sm font-semibold text-zinc-200 mt-0.5">720p</div>
+                    </div>
+                </div>
+
+                <!-- iOS Native Share / Save to Photos Quick Action (Shown on iOS / Mobile supporting Web Share Files) -->
+                <button id="btn-ios-share-master" type="button" class="hidden w-full py-3 px-4 rounded-xl bg-[#00E5A8]/15 hover:bg-[#00E5A8]/25 border border-[#00E5A8]/40 text-[#00E5A8] font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-98 cursor-pointer">
+                    <i data-lucide="share" class="w-4 h-4"></i>
+                    <span>Save / Share Original to iPhone Photos</span>
+                </button>
+
+                <!-- Active Transcoding Progress Box -->
+                <div id="transcode-progress-box" class="hidden bg-studio-950 border border-[#FF3B5C]/40 rounded-2xl p-4 flex flex-col gap-2.5">
+                    <div class="flex items-center justify-between text-xs">
+                        <span id="transcode-status-text" class="font-semibold text-[#FF3B5C] flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-[#FF3B5C] animate-ping"></span>
+                            Encoding 240p...
+                        </span>
+                        <span id="transcode-percent" class="font-mono font-bold text-white">0%</span>
+                    </div>
+                    <div class="w-full h-2 bg-studio-800 rounded-full overflow-hidden">
+                        <div id="transcode-bar" class="h-full w-0 bg-gradient-to-r from-[#FF3B5C] to-[#00E5A8] transition-all duration-150"></div>
+                    </div>
+                    <p class="text-[11px] text-zinc-400">
+                        Rendering scaled frames & audio. Please keep this screen awake until complete.
+                    </p>
+                </div>
+
+                <!-- Resolution Preset List -->
+                <div class="flex flex-col gap-2.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold uppercase tracking-wider text-zinc-400">Choose Output Resolution</span>
+                        <span id="output-container-label" class="text-[11px] font-mono text-[#00E5A8]">Format: .mp4</span>
+                    </div>
+
+                    <div id="resolution-list" class="flex flex-col gap-2">
+                        <!-- Dynamically populated resolution cards -->
+                    </div>
+                </div>
+
+            </div>
+
+        </aside>
+    </main>
+
+    <!-- Custom Toast / Notification Banner (Replaces alert()) -->
+    <div id="toast-container" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-[92%] max-w-md pointer-events-none"></div>
+
+    <!-- Offscreen Video & Canvas Elements used for Client-Side Resolution Transcoding (Attached to DOM for iOS Safari) -->
+    <video id="transcode-source-video" playsinline webkit-playsinline muted preload="auto"></video>
+    <canvas id="transcode-canvas" class="hidden"></canvas>
+
+    <script>
+        /**
+         * StudioCam — iOS (iPhone Safari/Chrome) + Android + Desktop Video Recorder & Multi-Resolution Exporter
+         * Key iOS Compatibility Architecture:
+         * 1. Enforces `playsinline`, `webkit-playsinline`, and `muted` attributes in both HTML & JS properties.
+         * 2. Detects native `video/mp4` (H.264/AAC) support on iOS Safari and reads back `recorder.mimeType`.
+         * 3. Starts `MediaRecorder` cleanly without fragmented timeslice arguments that corrupt MP4 headers on iOS.
+         * 4. Stops active tracks + waits 150ms before switching between Front ('user') and Rear ('environment') cameras.
+         * 5. Transcodes scaled resolutions (144p-480p) using a DOM-attached offscreen <video>, `requestVideoFrameCallback`
+         *    with interval fallback, safe audio capture fallbacks, and a watchdog timer so iOS Safari never stalls.
+         * 6. Supports both `<a download>` and native iOS `navigator.share({ files })` to save directly to iPhone Photos.
+         */
+
+        // Initialize Lucide icons
+        lucide.createIcons();
+
+        // --- Platform & Environment Detection ---
+        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const isInAppBrowser = /FBAN|FBAV|Instagram|Line|MicroMessenger|WhatsApp|Snapchat|Twitter/i.test(navigator.userAgent);
+
+        // --- Application State ---
+        const state = {
+            stream: null,
+            facingMode: 'user', // 'user' (front) or 'environment' (rear)
+            isMicMuted: false,
+            mediaRecorder: null,
+            recordedChunks: [],
+            isRecording: false,
+            isPaused: false,
+            timerInterval: null,
+            elapsedSeconds: 0,
+            masterBlob: null,
+            masterUrl: null,
+            masterWidth: 1280,
+            masterHeight: 720,
+            masterDuration: 0,
+            supportedMimeType: '',
+            actualMimeType: 'video/mp4',
+            fileExtension: 'mp4',
+            isTranscoding: false,
+            audioCtx: null,
+            analyser: null,
+            audioMeterAnimId: null,
+            transcodedCache: {}, // Cache converted blobs by preset key
+            mediaElementSourceAttached: false // Guard so createMediaElementSource is only called once per <video>
+        };
+
+        // --- Resolution Export Presets ---
+        const RESOLUTION_PRESETS = [
+            {
+                id: '144p',
+                label: '144p Ultra-Light',
+                height: 144,
+                videoBitsPerSecond: 180_000,
+                audioBitsPerSecond: 48_000,
+                badge: 'Data Saver',
+                desc: 'Smallest file size • Fast sharing'
+            },
+            {
+                id: '240p',
+                label: '240p Compact',
+                height: 240,
+                videoBitsPerSecond: 380_000,
+                audioBitsPerSecond: 64_000,
+                badge: 'Low Data',
+                desc: 'Compact mobile messaging quality'
+            },
+            {
+                id: '360p',
+                label: '360p Standard',
+                height: 360,
+                videoBitsPerSecond: 750_000,
+                audioBitsPerSecond: 96_000,
+                badge: 'Balanced',
+                desc: 'Clear web & social playback'
+            },
+            {
+                id: '480p',
+                label: '480p SD',
+                height: 480,
+                videoBitsPerSecond: 1_400_000,
+                audioBitsPerSecond: 128_000,
+                badge: 'SD Quality',
+                desc: 'Crisp standard definition'
+            },
+            {
+                id: 'original',
+                label: 'Original Master',
+                height: null,
+                videoBitsPerSecond: 3_500_000,
+                audioBitsPerSecond: 128_000,
+                badge: 'Instant',
+                desc: 'Full captured camera quality • Zero wait'
+            }
+        ];
+
+        // --- DOM References ---
+        const dom = {
+            inappBrowserBanner: document.getElementById('inapp-browser-banner'),
+            viewfinderFrame: document.getElementById('viewfinder-frame'),
+            livePreview: document.getElementById('live-preview'),
+            permissionOverlay: document.getElementById('permission-overlay'),
+            permIconWrap: document.getElementById('perm-icon-wrap'),
+            permTitle: document.getElementById('perm-title'),
+            permDesc: document.getElementById('perm-desc'),
+            btnRequestAccess: document.getElementById('btn-request-access'),
+            hudTop: document.getElementById('hud-top'),
+            hudBottom: document.getElementById('hud-bottom'),
+            recDot: document.getElementById('rec-dot'),
+            recStatusLabel: document.getElementById('rec-status-label'),
+            recTimer: document.getElementById('rec-timer'),
+            facingBadge: document.getElementById('facing-badge'),
+            cameraResText: document.getElementById('camera-res-text'),
+            btnCodecInfo: document.getElementById('btn-codec-info'),
+            supportedExtText: document.getElementById('supported-ext-text'),
+            captureQualityNote: document.getElementById('capture-quality-note'),
+            btnToggleMic: document.getElementById('btn-toggle-mic'),
+            iconMic: document.getElementById('icon-mic'),
+            labelMic: document.getElementById('label-mic'),
+            btnSwitchCam: document.getElementById('btn-switch-cam'),
+            audioLevelBar: document.getElementById('audio-level-bar'),
+            btnPauseResume: document.getElementById('btn-pause-resume'),
+            iconPauseResume: document.getElementById('icon-pause-resume'),
+            btnRecordToggle: document.getElementById('btn-record-toggle'),
+            recordBtnShape: document.getElementById('record-btn-shape'),
+            recordBtnText: document.getElementById('record-btn-text'),
+            btnJumpExport: document.getElementById('btn-jump-export'),
+            btnRecordNew: document.getElementById('btn-record-new'),
+            exportPanel: document.getElementById('export-panel'),
+            exportEmptyState: document.getElementById('export-empty-state'),
+            exportActiveState: document.getElementById('export-active-state'),
+            recordedDurationBadge: document.getElementById('recorded-duration-badge'),
+            recordedPlayback: document.getElementById('recorded-playback'),
+            metaDuration: document.getElementById('meta-duration'),
+            metaSize: document.getElementById('meta-size'),
+            metaRes: document.getElementById('meta-res'),
+            btnIosShareMaster: document.getElementById('btn-ios-share-master'),
+            transcodeProgressBox: document.getElementById('transcode-progress-box'),
+            transcodeStatusText: document.getElementById('transcode-status-text'),
+            transcodePercent: document.getElementById('transcode-percent'),
+            transcodeBar: document.getElementById('transcode-bar'),
+            outputContainerLabel: document.getElementById('output-container-label'),
+            resolutionList: document.getElementById('resolution-list'),
+            transcodeSourceVideo: document.getElementById('transcode-source-video'),
+            transcodeCanvas: document.getElementById('transcode-canvas'),
+            toastContainer: document.getElementById('toast-container')
+        };
+
+        // --- Enforce iOS Inline Attributes via JavaScript on all <video> elements ---
+        function enforceIOSVideoAttributes(videoEl, shouldMute = false) {
+            if (!videoEl) return;
+            videoEl.playsInline = true;
+            videoEl.setAttribute('playsinline', '');
+            videoEl.setAttribute('webkit-playsinline', '');
+            if (shouldMute) {
+                videoEl.muted = true;
+                videoEl.setAttribute('muted', '');
+            }
+        }
+
+        enforceIOSVideoAttributes(dom.livePreview, true);
+        enforceIOSVideoAttributes(dom.recordedPlayback, false);
+        enforceIOSVideoAttributes(dom.transcodeSourceVideo, true);
+
+        // --- Unlock AudioContext on First User Touch/Click (Critical for iOS Safari) ---
+        function unlockAudioContext() {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) return;
+            if (!state.audioCtx) {
+                state.audioCtx = new AudioContextClass();
+            }
+            if (state.audioCtx.state === 'suspended') {
+                state.audioCtx.resume().catch(() => {});
+            }
+        }
+
+        // --- Utility: Custom Toast Notification ---
+        function showToast(message, type = 'info') {
+            const toast = document.createElement('div');
+            const colors = {
+                info: 'bg-studio-850 border-studio-700 text-zinc-100',
+                success: 'bg-emerald-950/95 border-[#00E5A8]/50 text-[#00E5A8]',
+                error: 'bg-rose-950/95 border-[#FF3B5C]/60 text-rose-200',
+                warning: 'bg-amber-950/95 border-amber-500/60 text-amber-200'
+            };
+            const icons = {
+                info: 'info',
+                success: 'check-circle-2',
+                error: 'alert-circle',
+                warning: 'alert-triangle'
+            };
+
+            toast.className = `pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-xl border shadow-xl backdrop-blur-md text-xs sm:text-sm font-medium transition-all duration-300 translate-y-2 opacity-0 ${colors[type] || colors.info}`;
+            toast.innerHTML = `
+                <i data-lucide="${icons[type] || 'info'}" class="w-4 h-4 shrink-0"></i>
+                <span class="flex-1">${message}</span>
+            `;
+            dom.toastContainer.appendChild(toast);
+            lucide.createIcons({ root: toast });
+
+            requestAnimationFrame(() => {
+                toast.classList.remove('translate-y-2', 'opacity-0');
+            });
+
+            setTimeout(() => {
+                toast.classList.add('translate-y-2', 'opacity-0');
+                setTimeout(() => toast.remove(), 300);
+            }, 4200);
+        }
+
+        // --- Utility: Smart iOS-First MediaRecorder MIME Type Detection ---
+        function getSupportedMimeType() {
+            const candidates = [
+                'video/mp4;codecs=avc1,mp4a.40.2',
+                'video/mp4;codecs=h264,aac',
+                'video/mp4',
+                'video/webm;codecs=vp9,opus',
+                'video/webm;codecs=vp8,opus',
+                'video/webm'
+            ];
+
+            if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+                return '';
+            }
+
+            for (const mime of candidates) {
+                try {
+                    if (MediaRecorder.isTypeSupported(mime)) {
+                        return mime;
+                    }
+                } catch (_) {
+                    // Ignore invalid codec query errors on older Safari versions
+                }
+            }
+            return ''; // Empty string instructs caller to omit mimeType so Safari chooses native default
+        }
+
+        function deriveContainerInfo(mime) {
+            const lower = (mime || '').toLowerCase();
+            if (lower.includes('mp4') || lower.includes('avc1') || lower.includes('h264') || isIOS) {
+                return { ext: 'mp4', label: 'MP4 (H.264)' };
+            }
+            if (lower.includes('webm')) {
+                return { ext: 'webm', label: 'WEBM' };
+            }
+            return { ext: isIOS ? 'mp4' : 'webm', label: isIOS ? 'MP4 (Native)' : 'WEBM (Native)' };
+        }
+
+        // --- Utility: Format Seconds as MM:SS ---
+        function formatTime(totalSeconds) {
+            const secs = Math.max(0, Math.floor(totalSeconds));
+            const m = Math.floor(secs / 60).toString().padStart(2, '0');
+            const s = (secs % 60).toString().padStart(2, '0');
+            return `${m}:${s}`;
+        }
+
+        // --- Utility: Format Bytes into KB / MB ---
+        function formatBytes(bytes) {
+            if (!bytes || bytes <= 0) return '0 KB';
+            const kb = bytes / 1024;
+            if (kb < 1024) return `${kb.toFixed(0)} KB`;
+            return `${(kb / 1024).toFixed(2)} MB`;
+        }
+
+        // --- Utility: Estimate File Size for a Preset ---
+        function estimatePresetSize(preset, durationSec) {
+            if (!durationSec || durationSec <= 0) return '—';
+            if (preset.id === 'original' && state.masterBlob) {
+                return formatBytes(state.masterBlob.size);
+            }
+            const totalBits = (preset.videoBitsPerSecond + preset.audioBitsPerSecond) * durationSec;
+            return `~${formatBytes(totalBits / 8)}`;
+        }
+
+        // --- Utility: Check if iOS/Mobile Web Share supports File sharing ---
+        function canShareFilesOnDevice(file) {
+            try {
+                return Boolean(navigator.share && navigator.canShare && navigator.canShare({ files: [file] }));
+            } catch (_) {
+                return false;
+            }
+        }
+
+        // --- Step 1: Initialize Camera & Microphone (with iOS Stream Stop Delay & Constraint Fallback) ---
+        async function initCameraStream(requestedFacingMode = state.facingMode) {
+            if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+                showPermissionError(
+                    'HTTPS Connection Required',
+                    'iOS Safari and modern browsers require a secure HTTPS link to access the camera and microphone.'
+                );
+                return;
+            }
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                showPermissionError(
+                    'Camera API Unavailable',
+                    isInAppBrowser
+                        ? 'Please tap ••• or Share and open this page in Safari to enable camera access.'
+                        : 'Your browser does not support camera capture. Please use Safari or Chrome.'
+                );
+                return;
+            }
+
+            // CRITICAL iOS FIX: Stop all existing tracks and wait 150ms before opening a new stream
+            if (state.stream) {
+                state.stream.getTracks().forEach(track => {
+                    try { track.stop(); } catch (_) {}
+                });
+                state.stream = null;
+                dom.livePreview.srcObject = null;
+                await new Promise(resolve => setTimeout(resolve, 150));
+            }
+
+            const primaryConstraints = {
+                video: {
+                    facingMode: requestedFacingMode,
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 }
+                },
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true
+                }
+            };
+
+            let stream = null;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia(primaryConstraints);
+            } catch (primaryErr) {
+                console.warn('Primary camera constraints rejected, retrying with iOS safe fallback:', primaryErr);
+                try {
+                    // Fallback to basic constraints if iOS rejects specific ideal dimensions/facingMode
+                    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+                } catch (fallbackErr) {
+                    handleCameraError(fallbackErr);
+                    return;
+                }
+            }
+
+            state.stream = stream;
+            state.facingMode = requestedFacingMode;
+
+            // Apply current mute state to audio tracks
+            stream.getAudioTracks().forEach(track => {
+                track.enabled = !state.isMicMuted;
+            });
+
+            // Re-enforce inline attributes & attach stream
+            enforceIOSVideoAttributes(dom.livePreview, true);
+            dom.livePreview.srcObject = stream;
+
+            // Explicitly call play() for iOS Safari reliability
+            try {
+                await dom.livePreview.play();
+            } catch (_) {}
+
+            // Detect actual facing mode & camera orientation
+            const videoTrack = stream.getVideoTracks()[0];
+            const settings = videoTrack && videoTrack.getSettings ? videoTrack.getSettings() : {};
+            const actualFacing = settings.facingMode || requestedFacingMode;
+
+            if (actualFacing === 'environment') {
+                dom.livePreview.classList.remove('mirror-x');
+                dom.facingBadge.textContent = 'Rear Camera';
+            } else {
+                dom.livePreview.classList.add('mirror-x');
+                dom.facingBadge.textContent = 'Front Camera';
+            }
+
+            const updateViewfinderGeometry = () => {
+                const w = dom.livePreview.videoWidth || settings.width || 1280;
+                const h = dom.livePreview.videoHeight || settings.height || 720;
+                dom.cameraResText.textContent = `${w}×${h}`;
+
+                // Adapt viewfinder container aspect ratio to match natural portrait/landscape sensor without cropping/stretching
+                if (h > w) {
+                    dom.viewfinderFrame.classList.remove('sm:aspect-video');
+                    dom.viewfinderFrame.classList.add('aspect-[3/4]', 'sm:aspect-[9/16]', 'max-w-md', 'mx-auto');
+                } else {
+                    dom.viewfinderFrame.classList.remove('sm:aspect-[9/16]', 'max-w-md', 'mx-auto');
+                    dom.viewfinderFrame.classList.add('aspect-[3/4]', 'sm:aspect-video');
+                }
+            };
+
+            dom.livePreview.onloadedmetadata = updateViewfinderGeometry;
+            if (dom.livePreview.readyState >= 1) {
+                updateViewfinderGeometry();
+            }
+
+            // Hide permission overlay & reveal HUD
+            dom.permissionOverlay.classList.add('hidden');
+            dom.hudTop.classList.remove('opacity-0');
+            dom.hudBottom.classList.remove('opacity-0');
+            dom.btnRecordToggle.disabled = false;
+
+            // Start real-time audio level visualizer
+            startAudioLevelMeter(stream);
+        }
+
+        function handleCameraError(err) {
+            console.error('Camera access error:', err);
+            let title = 'Tap to Enable Camera & Mic';
+            let desc = 'iOS Safari requires tapping the button below to grant camera and microphone permissions.';
+
+            if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+                title = 'Camera Access Needed';
+                desc = 'Tap "Enable Camera & Mic" below. If blocked, open iPhone Settings > Safari > Camera & Microphone and set to Allow.';
+            } else if (err && (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError')) {
+                title = 'No Camera Detected';
+                desc = 'We could not find an available camera or microphone on this device.';
+            } else if (err && (err.name === 'NotReadableError' || err.name === 'TrackStartError')) {
+                title = 'Camera Busy';
+                desc = 'Another app or browser tab is currently using the camera. Close it and tap Retry.';
+            }
+
+            showPermissionError(title, desc);
+        }
+
+        function showPermissionError(title, desc) {
+            dom.permissionOverlay.classList.remove('hidden');
+            dom.permTitle.textContent = title;
+            dom.permDesc.textContent = desc;
+            dom.btnRequestAccess.innerHTML = `
+                <i data-lucide="camera" class="w-4 h-4"></i>
+                <span>Enable Camera & Mic</span>
+            `;
+            lucide.createIcons({ root: dom.btnRequestAccess });
+        }
+
+        // --- Real-Time Audio Meter ---
+        function startAudioLevelMeter(stream) {
+            if (state.audioMeterAnimId) {
+                cancelAnimationFrame(state.audioMeterAnimId);
+            }
+            try {
+                unlockAudioContext();
+                if (!state.audioCtx) return;
+
+                const source = state.audioCtx.createMediaStreamSource(stream);
+                const analyser = state.audioCtx.createAnalyser();
+                analyser.fftSize = 256;
+                source.connect(analyser);
+                state.analyser = analyser;
+
+                const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+                const updateMeter = () => {
+                    if (state.isMicMuted) {
+                        dom.audioLevelBar.style.width = '0%';
+                    } else {
+                        analyser.getByteFrequencyData(dataArray);
+                        let sum = 0;
+                        for (let i = 0; i < dataArray.length; i++) {
+                            sum += dataArray[i];
+                        }
+                        const avg = sum / dataArray.length;
+                        const pct = Math.min(100, Math.round((avg / 90) * 100));
+                        dom.audioLevelBar.style.width = `${pct}%`;
+                    }
+                    state.audioMeterAnimId = requestAnimationFrame(updateMeter);
+                };
+                updateMeter();
+            } catch (e) {
+                console.warn('Audio visualizer skipped:', e);
+            }
+        }
+
+        // --- Switch Front / Rear Camera ---
+        async function switchCamera() {
+            if (state.isRecording) {
+                showToast('Stop current recording before switching cameras.', 'warning');
+                return;
+            }
+            unlockAudioContext();
+            const nextMode = state.facingMode === 'user' ? 'environment' : 'user';
+            await initCameraStream(nextMode);
+            showToast(`Switched to ${nextMode === 'user' ? 'Front' : 'Rear'} camera`, 'info');
+        }
+
+        // --- Toggle Microphone Mute ---
+        function toggleMic() {
+            if (!state.stream) return;
+            unlockAudioContext();
+            state.isMicMuted = !state.isMicMuted;
+            state.stream.getAudioTracks().forEach(track => {
+                track.enabled = !state.isMicMuted;
+            });
+
+            if (state.isMicMuted) {
+                dom.iconMic.setAttribute('data-lucide', 'mic-off');
+                dom.iconMic.classList.remove('text-[#00E5A8]');
+                dom.iconMic.classList.add('text-[#FF3B5C]');
+                dom.labelMic.textContent = 'Muted';
+                showToast('Microphone muted', 'info');
+            } else {
+                dom.iconMic.setAttribute('data-lucide', 'mic');
+                dom.iconMic.classList.remove('text-[#FF3B5C]');
+                dom.iconMic.classList.add('text-[#00E5A8]');
+                dom.labelMic.textContent = 'Mic On';
+                showToast('Microphone unmuted', 'info');
+            }
+            lucide.createIcons({ root: dom.btnToggleMic });
+        }
+
+        // --- Start Recording (iOS Safari Safe MediaRecorder Instantiation) ---
+        function startRecording() {
+            if (!state.stream || state.isRecording) return;
+            if (state.isTranscoding) {
+                showToast('Please wait for the current resolution export to finish.', 'warning');
+                return;
+            }
+
+            unlockAudioContext();
+
+            state.recordedChunks = [];
+            state.elapsedSeconds = 0;
+            state.transcodedCache = {};
+
+            // Build options only when supportedMimeType is non-empty so Safari can choose its native MP4 default
+            const options = {};
+            if (state.supportedMimeType) {
+                options.mimeType = state.supportedMimeType;
+            }
+
+            try {
+                state.mediaRecorder = Object.keys(options).length > 0
+                    ? new MediaRecorder(state.stream, options)
+                    : new MediaRecorder(state.stream);
+            } catch (e) {
+                // Fallback without options if browser rejects codec parameters
+                state.mediaRecorder = new MediaRecorder(state.stream);
+            }
+
+            // Read back actual mimeType assigned by Safari/Chrome and update file extension dynamically
+            const resolvedMime = state.mediaRecorder.mimeType || state.supportedMimeType || (isIOS ? 'video/mp4' : 'video/webm');
+            state.actualMimeType = resolvedMime;
+            const container = deriveContainerInfo(resolvedMime);
+            state.fileExtension = container.ext;
+            dom.supportedExtText.textContent = container.label;
+            dom.captureQualityNote.textContent = `Format: ${container.label}`;
+
+            state.mediaRecorder.ondataavailable = (event) => {
+                if (event.data && event.data.size > 0) {
+                    state.recordedChunks.push(event.data);
+                }
+            };
+
+            state.mediaRecorder.onstop = handleRecordingStopped;
+
+            // CRITICAL iOS FIX: Call recorder.start() WITHOUT timeslice arguments to prevent broken MP4 headers on iOS Safari
+            try {
+                state.mediaRecorder.start();
+            } catch (startErr) {
+                state.mediaRecorder = new MediaRecorder(state.stream);
+                state.mediaRecorder.ondataavailable = (e) => {
+                    if (e.data && e.data.size > 0) state.recordedChunks.push(e.data);
+                };
+                state.mediaRecorder.onstop = handleRecordingStopped;
+                state.mediaRecorder.start();
+            }
+
+            state.isRecording = true;
+            state.isPaused = false;
+
+            updateRecordingUI(true);
+            startTimer();
+        }
+
+        // --- Pause / Resume Recording ---
+        function togglePauseResume() {
+            if (!state.mediaRecorder || !state.isRecording) return;
+
+            if (state.mediaRecorder.state === 'recording') {
+                state.mediaRecorder.pause();
+                state.isPaused = true;
+                clearInterval(state.timerInterval);
+                dom.recDot.classList.remove('bg-[#FF3B5C]', 'animate-pulse-fast');
+                dom.recDot.classList.add('bg-amber-400');
+                dom.recStatusLabel.textContent = 'PAUSED';
+                dom.recStatusLabel.classList.replace('text-[#FF3B5C]', 'text-amber-400');
+                dom.iconPauseResume.setAttribute('data-lucide', 'play');
+                lucide.createIcons({ root: dom.btnPauseResume });
+            } else if (state.mediaRecorder.state === 'paused') {
+                state.mediaRecorder.resume();
+                state.isPaused = false;
+                startTimer();
+                dom.recDot.classList.remove('bg-amber-400');
+                dom.recDot.classList.add('bg-[#FF3B5C]', 'animate-pulse-fast');
+                dom.recStatusLabel.textContent = 'REC';
+                dom.recStatusLabel.classList.replace('text-amber-400', 'text-[#FF3B5C]');
+                dom.iconPauseResume.setAttribute('data-lucide', 'pause');
+                lucide.createIcons({ root: dom.btnPauseResume });
+            }
+        }
+
+        // --- Stop Recording ---
+        function stopRecording() {
+            if (!state.mediaRecorder || !state.isRecording) return;
+            state.isRecording = false;
+            state.isPaused = false;
+            clearInterval(state.timerInterval);
+            try {
+                if (state.mediaRecorder.state !== 'inactive') {
+                    state.mediaRecorder.stop();
+                }
+            } catch (e) {
+                console.error('Error stopping recorder:', e);
+            }
+            updateRecordingUI(false);
+        }
+
+        function startTimer() {
+            clearInterval(state.timerInterval);
+            dom.recTimer.textContent = formatTime(state.elapsedSeconds);
+            state.timerInterval = setInterval(() => {
+                state.elapsedSeconds += 1;
+                dom.recTimer.textContent = formatTime(state.elapsedSeconds);
+            }, 1000);
+        }
+
+        function updateRecordingUI(isRecording) {
+            if (isRecording) {
+                dom.recDot.classList.remove('bg-zinc-400', 'bg-amber-400');
+                dom.recDot.classList.add('bg-[#FF3B5C]', 'animate-pulse-fast');
+                dom.recStatusLabel.textContent = 'REC';
+                dom.recStatusLabel.classList.remove('text-zinc-300', 'text-amber-400');
+                dom.recStatusLabel.classList.add('text-[#FF3B5C]');
+
+                dom.btnRecordToggle.classList.remove('bg-[#FF3B5C]', 'hover:bg-rose-500');
+                dom.btnRecordToggle.classList.add('bg-zinc-100', 'hover:bg-white', 'text-zinc-950');
+                dom.recordBtnShape.classList.remove('rounded-full', 'bg-white');
+                dom.recordBtnShape.classList.add('rounded-sm', 'bg-[#FF3B5C]');
+                dom.recordBtnText.textContent = 'Stop Recording';
+
+                // Show Pause button only if browser MediaRecorder supports pause()
+                if (typeof MediaRecorder !== 'undefined' && MediaRecorder.prototype.pause) {
+                    dom.btnPauseResume.classList.remove('hidden');
+                    dom.btnPauseResume.disabled = false;
+                    dom.iconPauseResume.setAttribute('data-lucide', 'pause');
+                    lucide.createIcons({ root: dom.btnPauseResume });
+                }
+
+                dom.btnSwitchCam.disabled = true;
+                dom.btnSwitchCam.classList.add('opacity-40', 'pointer-events-none');
+            } else {
+                dom.recDot.classList.remove('bg-[#FF3B5C]', 'bg-amber-400', 'animate-pulse-fast');
+                dom.recDot.classList.add('bg-zinc-400');
+                dom.recStatusLabel.textContent = 'STANDBY';
+                dom.recStatusLabel.classList.remove('text-[#FF3B5C]', 'text-amber-400');
+                dom.recStatusLabel.classList.add('text-zinc-300');
+
+                dom.btnRecordToggle.classList.remove('bg-zinc-100', 'hover:bg-white', 'text-zinc-950');
+                dom.btnRecordToggle.classList.add('bg-[#FF3B5C]', 'hover:bg-rose-500', 'text-white');
+                dom.recordBtnShape.classList.remove('rounded-sm', 'bg-[#FF3B5C]');
+                dom.recordBtnShape.classList.add('rounded-full', 'bg-white');
+                dom.recordBtnText.textContent = 'Start Recording';
+
+                dom.btnPauseResume.classList.add('hidden');
+                dom.btnPauseResume.disabled = true;
+
+                dom.btnSwitchCam.disabled = false;
+                dom.btnSwitchCam.classList.remove('opacity-40', 'pointer-events-none');
+            }
+        }
+
+        // --- Handle Completed Master Recording ---
+        function handleRecordingStopped() {
+            const mime = state.actualMimeType || (isIOS ? 'video/mp4' : 'video/webm');
+            const blob = new Blob(state.recordedChunks, { type: mime });
+
+            if (state.masterUrl) {
+                URL.revokeObjectURL(state.masterUrl);
+            }
+
+            state.masterBlob = blob;
+            state.masterUrl = URL.createObjectURL(blob);
+            state.masterDuration = Math.max(1, state.elapsedSeconds);
+            state.transcodedCache['original'] = blob;
+
+            // Load into inline playback player (ensure inline playback attributes on iOS)
+            enforceIOSVideoAttributes(dom.recordedPlayback, false);
+            dom.recordedPlayback.src = state.masterUrl;
+
+            const finalizeMetadata = () => {
+                if (dom.recordedPlayback.videoWidth && dom.recordedPlayback.videoHeight) {
+                    state.masterWidth = dom.recordedPlayback.videoWidth;
+                    state.masterHeight = dom.recordedPlayback.videoHeight;
+                }
+                if (isFinite(dom.recordedPlayback.duration) && dom.recordedPlayback.duration > 0) {
+                    state.masterDuration = dom.recordedPlayback.duration;
+                }
+
+                dom.metaDuration.textContent = formatTime(state.masterDuration);
+                dom.metaSize.textContent = formatBytes(state.masterBlob.size);
+                dom.metaRes.textContent = `${state.masterWidth}×${state.masterHeight}`;
+                dom.recordedDurationBadge.textContent = `${formatTime(state.masterDuration)} • .${state.fileExtension.toUpperCase()}`;
+                dom.recordedDurationBadge.classList.replace('text-zinc-400', 'text-[#00E5A8]');
+
+                // Check if iOS/mobile native file sharing is supported for Save to Photos
+                const testFile = new File([blob], `StudioCam_Original.${state.fileExtension}`, { type: mime });
+                if (canShareFilesOnDevice(testFile)) {
+                    dom.btnIosShareMaster.classList.remove('hidden');
+                } else {
+                    dom.btnIosShareMaster.classList.add('hidden');
+                }
+
+                renderResolutionOptions();
+            };
+
+            dom.recordedPlayback.onloadedmetadata = finalizeMetadata;
+            // Fallback call in case metadata is already cached
+            setTimeout(finalizeMetadata, 120);
+
+            // Reveal Export Panel & Record New button
+            dom.exportEmptyState.classList.add('hidden');
+            dom.exportActiveState.classList.remove('hidden');
+            dom.btnJumpExport.classList.remove('hidden');
+            dom.btnJumpExport.classList.add('inline-flex');
+            dom.btnRecordNew.classList.remove('hidden');
+            dom.btnRecordNew.classList.add('inline-flex');
+
+            showToast('Video captured! Choose a resolution below to save or share.', 'success');
+
+            if (window.innerWidth < 1024) {
+                setTimeout(() => {
+                    dom.exportPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 250);
+            }
+        }
+
+        // --- Reset Recorded Clip ("Record New") ---
+        function resetRecordedClip() {
+            if (state.isTranscoding) {
+                showToast('Please wait for export to complete first.', 'warning');
+                return;
+            }
+            if (state.masterUrl) {
+                URL.revokeObjectURL(state.masterUrl);
+                state.masterUrl = null;
+            }
+            state.masterBlob = null;
+            state.transcodedCache = {};
+            dom.recordedPlayback.removeAttribute('src');
+            dom.recordedPlayback.load();
+
+            dom.exportActiveState.classList.add('hidden');
+            dom.exportEmptyState.classList.remove('hidden');
+            dom.btnRecordNew.classList.add('hidden');
+            dom.btnJumpExport.classList.add('hidden');
+            dom.recordedDurationBadge.textContent = 'No Clip Yet';
+            dom.recordedDurationBadge.classList.replace('text-[#00E5A8]', 'text-zinc-400');
+            dom.recTimer.textContent = '00:00';
+
+            if (window.innerWidth < 1024) {
+                dom.viewfinderFrame.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+        }
+
+        // --- Compute Aspect-Ratio-Preserving Target Dimensions ---
+        function computeScaledDimensions(targetHeight) {
+            const isPortrait = state.masterHeight > state.masterWidth;
+            const shortSide = isPortrait ? state.masterWidth : state.masterHeight;
+
+            if (!targetHeight || targetHeight >= shortSide) {
+                return {
+                    width: state.masterWidth - (state.masterWidth % 2),
+                    height: state.masterHeight - (state.masterHeight % 2)
+                };
+            }
+
+            // Scale cleanly relative to the short edge (so 144p on portrait iPhone becomes 144×256, and on landscape becomes 256×144)
+            const scale = targetHeight / shortSide;
+            let w = Math.round(state.masterWidth * scale);
+            let h = Math.round(state.masterHeight * scale);
+            if (w % 2 !== 0) w += 1;
+            if (h % 2 !== 0) h += 1;
+            return { width: w, height: h };
+        }
+
+        // --- Render Resolution Option Cards ---
+        function renderResolutionOptions() {
+            dom.resolutionList.innerHTML = '';
+            dom.outputContainerLabel.textContent = `Format: .${state.fileExtension}`;
+
+            RESOLUTION_PRESETS.forEach(preset => {
+                const dims = computeScaledDimensions(preset.height);
+                const cachedBlob = state.transcodedCache[preset.id];
+                const sizeText = cachedBlob
+                    ? formatBytes(cachedBlob.size)
+                    : estimatePresetSize(preset, state.masterDuration);
+
+                const isOriginal = preset.id === 'original';
+                const isReady = isOriginal || Boolean(cachedBlob);
+                const testFile = cachedBlob
+                    ? new File([cachedBlob], `StudioCam_${preset.id}.${state.fileExtension}`, { type: cachedBlob.type })
+                    : null;
+                const showShareBtn = Boolean(testFile && canShareFilesOnDevice(testFile));
+
+                const card = document.createElement('div');
+                card.className = `flex items-center justify-between gap-2.5 p-3 rounded-xl border transition ${
+                    isOriginal
+                        ? 'bg-studio-850/90 border-studio-700'
+                        : 'bg-studio-950/90 border-studio-800 hover:border-studio-700'
+                }`;
+
+                card.innerHTML = `
+                    <div class="flex flex-col min-w-0">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="font-semibold text-sm text-white">${preset.label}</span>
+                            <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-studio-800 text-zinc-300 border border-studio-700/80">
+                                ${dims.width}×${dims.height}
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                isReady
+                                    ? 'bg-[#00E5A8]/15 text-[#00E5A8]'
+                                    : 'bg-[#FF3B5C]/15 text-[#FF3B5C]'
+                            }">
+                                ${cachedBlob && !isOriginal ? 'Ready' : preset.badge}
+                            </span>
+                        </div>
+                        <div class="flex items-center gap-2 mt-1 text-[11px] text-zinc-400">
+                            <span class="truncate">${preset.desc}</span>
+                            <span>•</span>
+                            <span class="font-mono text-zinc-300 shrink-0">${sizeText}</span>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        ${showShareBtn ? `
+                            <button
+                                type="button"
+                                data-share-preset="${preset.id}"
+                                title="Save to iPhone Photos / Share"
+                                class="btn-share-preset p-2.5 rounded-xl bg-studio-800 hover:bg-studio-700 text-[#00E5A8] border border-studio-700 transition active:scale-95 cursor-pointer"
+                            >
+                                <i data-lucide="share" class="w-3.5 h-3.5"></i>
+                            </button>
+                        ` : ''}
+                        <button
+                            type="button"
+                            data-preset-id="${preset.id}"
+                            class="btn-export-preset px-3.5 py-2.5 rounded-xl font-semibold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer ${
+                                isReady
+                                    ? 'bg-[#00E5A8] hover:bg-emerald-400 text-zinc-950 shadow-md shadow-[#00E5A8]/20'
+                                    : 'bg-studio-800 hover:bg-[#FF3B5C] text-zinc-100 hover:text-white border border-studio-700 hover:border-[#FF3B5C]'
+                            }"
+                        >
+                            <i data-lucide="${isReady ? 'download' : 'cpu'}" class="w-3.5 h-3.5"></i>
+                            <span>${isReady ? 'Save' : 'Convert'}</span>
+                        </button>
+                    </div>
+                `;
+
+                dom.resolutionList.appendChild(card);
+            });
+
+            lucide.createIcons({ root: dom.resolutionList });
+
+            document.querySelectorAll('.btn-export-preset').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const presetId = btn.getAttribute('data-preset-id');
+                    const preset = RESOLUTION_PRESETS.find(p => p.id === presetId);
+                    if (preset) exportWithPreset(preset);
+                });
+            });
+
+            document.querySelectorAll('.btn-share-preset').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const presetId = btn.getAttribute('data-share-preset');
+                    const cachedBlob = state.transcodedCache[presetId];
+                    if (cachedBlob) {
+                        shareVideoFile(cachedBlob, `StudioCam_${presetId}.${state.fileExtension}`);
+                    }
+                });
+            });
+        }
+
+        // --- Native iOS / Mobile File Share (Save directly to iPhone Photos / Files) ---
+        async function shareVideoFile(blob, filename) {
+            try {
+                const file = new File([blob], filename, { type: blob.type || state.actualMimeType });
+                if (canShareFilesOnDevice(file)) {
+                    await navigator.share({
+                        files: [file],
+                        title: filename
+                    });
+                } else {
+                    downloadBlob(blob, filename);
+                }
+            } catch (err) {
+                if (err && err.name !== 'AbortError') {
+                    console.warn('Share sheet fallback to download:', err);
+                    downloadBlob(blob, filename);
+                }
+            }
+        }
+
+        // --- Trigger Download Helper ---
+        function downloadBlob(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => {
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            }, 400);
+        }
+
+        // --- Export with Resolution Preset ---
+        async function exportWithPreset(preset) {
+            if (!state.masterBlob) return;
+
+            unlockAudioContext();
+
+            const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const filename = `StudioCam_${preset.id}_${timestamp}.${state.fileExtension}`;
+
+            // If Original or already cached, save immediately!
+            if (state.transcodedCache[preset.id]) {
+                const readyBlob = state.transcodedCache[preset.id];
+                downloadBlob(readyBlob, filename);
+                showToast(
+                    isIOS
+                        ? `Saved ${preset.label}! Tap the Share icon to save directly to iPhone Photos.`
+                        : `Downloading ${preset.label} (${formatBytes(readyBlob.size)})`,
+                    'success'
+                );
+                return;
+            }
+
+            if (state.isTranscoding) {
+                showToast('Another resolution export is currently running.', 'warning');
+                return;
+            }
+
+            state.isTranscoding = true;
+            setExportButtonsDisabled(true);
+
+            dom.transcodeProgressBox.classList.remove('hidden');
+            dom.transcodeStatusText.innerHTML = `
+                <span class="w-2 h-2 rounded-full bg-[#FF3B5C] animate-ping"></span>
+                Encoding ${preset.label}...
+            `;
+            dom.transcodePercent.textContent = '0%';
+            dom.transcodeBar.style.width = '0%';
+
+            try {
+                const transcodedBlob = await transcodeMasterBlob(preset, (progressPct) => {
+                    dom.transcodePercent.textContent = `${progressPct}%`;
+                    dom.transcodeBar.style.width = `${progressPct}%`;
+                });
+
+                state.transcodedCache[preset.id] = transcodedBlob;
+                renderResolutionOptions();
+                downloadBlob(transcodedBlob, filename);
+                showToast(
+                    isIOS
+                        ? `Ready! ${preset.label} (${formatBytes(transcodedBlob.size)}) — use the Share icon to save to Photos.`
+                        : `Exported ${preset.label} (${formatBytes(transcodedBlob.size)})!`,
+                    'success'
+                );
+
+            } catch (err) {
+                console.error('Transcoding error:', err);
+                showToast('Browser restricted re-encoding on this clip. Saving Original quality instead.', 'warning');
+                downloadBlob(state.masterBlob, `StudioCam_Original_${timestamp}.${state.fileExtension}`);
+            } finally {
+                state.isTranscoding = false;
+                setExportButtonsDisabled(false);
+                dom.transcodeProgressBox.classList.add('hidden');
+            }
+        }
+
+        function setExportButtonsDisabled(disabled) {
+            document.querySelectorAll('.btn-export-preset, .btn-share-preset').forEach(btn => {
+                btn.disabled = disabled;
+                if (disabled) {
+                    btn.classList.add('opacity-50', 'pointer-events-none');
+                } else {
+                    btn.classList.remove('opacity-50', 'pointer-events-none');
+                }
+            });
+        }
+
+        /**
+         * iOS-Resilient Client-Side Video Transcoder:
+         * - Uses DOM-attached <video> with `playsinline` and `webkit-playsinline`.
+         * - Uses `requestVideoFrameCallback` when available + `setInterval` 30fps draw loop so iOS Safari never throttles.
+         * - Attempts audio capture via `captureStream()`, then `AudioContext` (once per element), then safely falls back to video-only.
+         * - Includes a watchdog timer to prevent hanging if iOS Safari stalls near EOF.
+         */
+        function transcodeMasterBlob(preset, onProgress) {
+            return new Promise((resolve, reject) => {
+                const video = dom.transcodeSourceVideo;
+                const canvas = dom.transcodeCanvas;
+                const ctx = canvas.getContext('2d');
+
+                enforceIOSVideoAttributes(video, false);
+                video.muted = false;
+                video.volume = 1.0;
+
+                const dims = computeScaledDimensions(preset.height);
+                canvas.width = dims.width;
+                canvas.height = dims.height;
+
+                const sourceUrl = URL.createObjectURL(state.masterBlob);
+                video.src = sourceUrl;
+
+                let recorder = null;
+                let chunks = [];
+                let drawTimerId = null;
+                let watchdogTimerId = null;
+                let finished = false;
+
+                const cleanup = () => {
+                    if (drawTimerId) clearInterval(drawTimerId);
+                    if (watchdogTimerId) clearInterval(watchdogTimerId);
+                    video.onended = null;
+                    video.onerror = null;
+                    video.onloadedmetadata = null;
+                    try { video.pause(); } catch (_) {}
+                    video.removeAttribute('src');
+                    video.load();
+                    URL.revokeObjectURL(sourceUrl);
+                };
+
+                const finishTranscode = () => {
+                    if (finished) return;
+                    finished = true;
+                    try {
+                        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                    } catch (_) {}
+
+                    if (recorder && recorder.state !== 'inactive') {
+                        try {
+                            recorder.stop();
+                        } catch (e) {
+                            cleanup();
+                            reject(e);
+                        }
+                    } else {
+                        cleanup();
+                        reject(new Error('Recorder inactive before completion'));
+                    }
+                };
+
+                video.onloadedmetadata = async () => {
+                    const duration = isFinite(video.duration) && video.duration > 0
+                        ? video.duration
+                        : state.masterDuration;
+
+                    try {
+                        const canvasStream = canvas.captureStream(30);
+                        const combinedTracks = [...canvasStream.getVideoTracks()];
+
+                        // Step A: Try capturing audio tracks cleanly with multi-tier iOS fallback
+                        let audioAttached = false;
+                        if (typeof video.captureStream === 'function') {
+                            try {
+                                const vidStream = video.captureStream();
+                                const aTracks = vidStream.getAudioTracks();
+                                if (aTracks && aTracks.length > 0) {
+                                    aTracks.forEach(t => combinedTracks.push(t));
+                                    audioAttached = true;
+                                }
+                            } catch (_) {}
+                        }
+
+                        if (!audioAttached && state.audioCtx && !state.mediaElementSourceAttached) {
+                            try {
+                                const sourceNode = state.audioCtx.createMediaElementSource(video);
+                                const destNode = state.audioCtx.createMediaStreamDestination();
+                                sourceNode.connect(destNode);
+                                state.mediaElementSourceAttached = true;
+                                destNode.stream.getAudioTracks().forEach(t => combinedTracks.push(t));
+                                audioAttached = true;
+                            } catch (_) {
+                                // Fallback to video-only stream if iOS Safari restricts MediaElementSource
+                                video.muted = true;
+                            }
+                        } else if (!audioAttached) {
+                            video.muted = true;
+                        }
+
+                        const outputStream = new MediaStream(combinedTracks);
+                        const recOptions = {
+                            videoBitsPerSecond: preset.videoBitsPerSecond,
+                            audioBitsPerSecond: preset.audioBitsPerSecond
+                        };
+                        if (state.supportedMimeType) {
+                            recOptions.mimeType = state.supportedMimeType;
+                        }
+
+                        try {
+                            recorder = new MediaRecorder(outputStream, recOptions);
+                        } catch (_) {
+                            recorder = new MediaRecorder(outputStream);
+                        }
+
+                        recorder.ondataavailable = (e) => {
+                            if (e.data && e.data.size > 0) {
+                                chunks.push(e.data);
+                            }
+                        };
+
+                        recorder.onstop = () => {
+                            const outBlob = new Blob(chunks, {
+                                type: recorder.mimeType || state.actualMimeType || (isIOS ? 'video/mp4' : 'video/webm')
+                            });
+                            cleanup();
+                            onProgress(100);
+                            resolve(outBlob);
+                        };
+
+                        recorder.onerror = (err) => {
+                            cleanup();
+                            reject(err);
+                        };
+
+                        const renderCurrentFrame = () => {
+                            if (finished) return;
+                            try {
+                                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                            } catch (_) {}
+
+                            if (duration > 0) {
+                                const pct = Math.min(99, Math.round((video.currentTime / duration) * 100));
+                                onProgress(pct);
+                                if (video.currentTime >= duration - 0.05) {
+                                    finishTranscode();
+                                    return;
+                                }
+                            }
+                            if (video.ended) {
+                                finishTranscode();
+                            }
+                        };
+
+                        // Use requestVideoFrameCallback if available on iOS Safari 15.4+ / Chrome
+                        if (typeof video.requestVideoFrameCallback === 'function') {
+                            const onVideoFrame = () => {
+                                if (finished) return;
+                                renderCurrentFrame();
+                                if (!video.ended && !video.paused) {
+                                    video.requestVideoFrameCallback(onVideoFrame);
+                                }
+                            };
+                            video.requestVideoFrameCallback(onVideoFrame);
+                        }
+
+                        // Always pair with a 30fps interval draw loop so background throttling never stalls frames
+                        drawTimerId = setInterval(renderCurrentFrame, 33);
+
+                        // Safety watchdog in case iOS Safari stalls near the end of playback
+                        let lastTime = -1;
+                        let stallTicks = 0;
+                        watchdogTimerId = setInterval(() => {
+                            if (finished) return;
+                            if (video.ended || (duration > 0 && video.currentTime >= duration - 0.05)) {
+                                finishTranscode();
+                                return;
+                            }
+                            if (Math.abs(video.currentTime - lastTime) < 0.001 && !video.paused) {
+                                stallTicks += 1;
+                                if (stallTicks >= 8) {
+                                    finishTranscode();
+                                }
+                            } else {
+                                stallTicks = 0;
+                                lastTime = video.currentTime;
+                            }
+                        }, 300);
+
+                        video.onended = finishTranscode;
+
+                        // Start MediaRecorder cleanly without timeslice
+                        recorder.start();
+                        await video.play();
+                        renderCurrentFrame();
+
+                    } catch (err) {
+                        cleanup();
+                        reject(err);
+                    }
+                };
+
+                video.onerror = (e) => {
+                    cleanup();
+                    reject(e);
+                };
+            });
+        }
+
+        // --- Event Bindings ---
+        dom.btnRequestAccess.addEventListener('click', () => {
+            unlockAudioContext();
+            initCameraStream(state.facingMode);
+        });
+
+        dom.btnSwitchCam.addEventListener('click', switchCamera);
+        dom.btnToggleMic.addEventListener('click', toggleMic);
+
+        dom.btnRecordToggle.addEventListener('click', () => {
+            if (state.isRecording) {
+                stopRecording();
+            } else {
+                startRecording();
+            }
+        });
+
+        dom.btnPauseResume.addEventListener('click', togglePauseResume);
+        dom.btnRecordNew.addEventListener('click', resetRecordedClip);
+
+        dom.btnIosShareMaster.addEventListener('click', () => {
+            if (state.masterBlob) {
+                const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+                shareVideoFile(state.masterBlob, `StudioCam_Original_${timestamp}.${state.fileExtension}`);
+            }
+        });
+
+        dom.btnJumpExport.addEventListener('click', () => {
+            dom.exportPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+
+        dom.btnCodecInfo.addEventListener('click', () => {
+            const container = deriveContainerInfo(state.actualMimeType || state.supportedMimeType);
+            showToast(`Active Container: ${container.label} • Engine: ${isIOS ? 'iOS WebKit' : 'Standard MediaRecorder'}`, 'info');
+        });
+
+        // --- Boot Sequence ---
+        window.addEventListener('DOMContentLoaded', () => {
+            if (isInAppBrowser) {
+                dom.inappBrowserBanner.classList.remove('hidden');
+            }
+
+            const detectedMime = getSupportedMimeType();
+            state.supportedMimeType = detectedMime;
+            state.actualMimeType = detectedMime || (isIOS ? 'video/mp4' : 'video/webm');
+            const container = deriveContainerInfo(state.actualMimeType);
+            state.fileExtension = container.ext;
+            dom.supportedExtText.textContent = container.label;
+            dom.captureQualityNote.textContent = `Format: ${container.label}`;
+
+            // Attempt automatic camera initialization (if iOS blocks auto-start without gesture, friendly overlay remains ready)
+            initCameraStream('user');
+        });
+    </script>
+</body>
+</html>
